@@ -1,0 +1,68 @@
+# Exists only in this fork: brings the original repository's main into ours once a day.
+# It merges and never forces, so a conflict with our own changes fails the run and
+# leaves main untouched.
+name: Sync with upstream
+
+on:
+  schedule:
+    # 06:17 in America/Sao_Paulo.
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: ${{ github.repository != 'adsonpleal/latam-ro-calc' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          # The merge needs the common ancestor.
+          fetch-depth: 0
+
+      # Pushes made with GITHUB_TOKEN do not start other workflows, so a sync does not
+      # run the original author's Cloudflare deploy.
+      - name: Merge upstream main
+        env:
+          UPSTREAM: https://github.com/adsonpleal/latam-ro-calc.git
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch --no-tags "$UPSTREAM" main
+          upstream=$(git rev-parse FETCH_HEAD)
+
+          if git merge-base --is-ancestor "$upstream" HEAD; then
+            echo 'O fork já está atualizado.' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          count=$(git rev-list --count "HEAD..$upstream")
+          workflows=$(git log --format=%h "HEAD..$upstream" -- .github/workflows)
+
+          if ! git merge --no-edit -m 'chore: sync with upstream' "$upstream"; then
+            files=$(git diff --name-only --diff-filter=U | paste -sd ' ')
+            git merge --abort || true
+            echo "::error::Conflito com o original; nada foi alterado no fork. Arquivos: $files"
+            exit 1
+          fi
+
+          if ! git push origin HEAD:main; then
+            if [ -n "$workflows" ]; then
+              # GITHUB_TOKEN may not push commits that touch workflow files.
+              echo "::error::O original alterou as automações e o GitHub não deixa este workflow enviá-las. Clique em 'Sync fork' em $REPO_URL"
+            else
+              echo '::error::O envio para o main foi recusado; nada foi alterado no fork.'
+            fi
+            exit 1
+          fi
+          echo "$count commits do original incorporados." | tee -a "$GITHUB_STEP_SUMMARY"
